@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Prompter — Letra en vivo</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-name">Prompter</span>
+    </div>
+    <p class="brand-tag">letra en vivo, video en vivo</p>
+  </header>
+
+  <main class="layout">
+
+    <section class="search-panel">
+      <div class="tabs" role="tablist">
+        <button class="tab is-active" data-mode="link" role="tab" aria-selected="true">Enlace de YouTube</button>
+        <button class="tab" data-mode="manual" role="tab" aria-selected="false">Búsqueda manual</button>
+      </div>
+
+      <form id="link-form" class="search-form" data-mode-panel="link">
+        <label for="link-input">Pega el enlace del video</label>
+        <div class="input-row">
+          <input id="link-input" type="url" placeholder="https://www.youtube.com/watch?v=..." required />
+          <button type="submit">Buscar letra</button>
+        </div>
+      </form>
+
+      <form id="manual-form" class="search-form is-hidden" data-mode-panel="manual">
+        <label for="manual-input">Escribe artista y canción</label>
+        <div class="input-row">
+          <input id="manual-input" type="text" placeholder="Ej: Shakira Antología" required />
+          <button type="submit">Buscar letra</button>
+        </div>
+      </form>
+
+      <div id="status" class="status" aria-live="polite"></div>
+
+      <div id="match-card" class="match-card is-hidden">
+        <p class="match-label">Coincidencia encontrada</p>
+        <p id="match-title" class="match-title"></p>
+        <p id="match-channel" class="match-channel"></p>
+        <div class="match-edit">
+          <label>
+            Artista
+            <input id="edit-artist" type="text" />
+          </label>
+          <label>
+            Título
+            <input id="edit-title" type="text" />
+          </label>
+          <button id="refetch-lyrics" type="button">Volver a buscar letra con estos datos</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="stage">
+      <div class="video-wrap">
+        <div id="player-empty" class="player-empty">
+          <span class="disc" aria-hidden="true"></span>
+          <p>El video aparecerá aquí</p>
+        </div>
+        <iframe
+          id="player"
+          class="is-hidden"
+          src=""
+          title="Reproductor de YouTube"
+          frameborder="0"
+          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+          allowfullscreen
+        ></iframe>
+      </div>
+
+      <div class="lyrics-panel">
+        <div class="lyrics-header">
+          <span class="eyebrow">Letra</span>
+          <span id="lyrics-song" class="lyrics-song"></span>
+        </div>
+        <pre id="lyrics-body" class="lyrics-body">Busca una canción por enlace o escribiendo el artista y el título.</pre>
+        <p class="lyrics-credit" id="lyrics-credit"></p>
+      </div>
+    </section>
+
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

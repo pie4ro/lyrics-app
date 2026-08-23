@@ -1,0 +1,209 @@
+import express from "express";
+import yts from "yt-search";
+import path from "path";
+import { fileURLToPath } from "url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.use(express.static(path.join(__dirname, "public")));
+app.use(express.json());
+
+// --- Helpers ---------------------------------------------------------
+
+function extractVideoId(url) {
+  try {
+    const u = new URL(url);
+    if (u.hostname.includes("youtu.be")) {
+      return u.pathname.slice(1);
+    }
+    if (u.hostname.includes("youtube.com")) {
+      if (u.pathname === "/watch") return u.searchParams.get("v");
+      if (u.pathname.startsWith("/embed/")) return u.pathname.split("/")[2];
+      if (u.pathname.startsWith("/shorts/")) return u.pathname.split("/")[2];
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+// Noise phrases that show up in YouTube titles but aren't part of the song name.
+// Order matters: longer/more specific phrases go first.
+const NOISE_PATTERNS = [
+  /\(?official\s*music\s*video\)?/gi,
+  /\(?official\s*lyric\s*video\)?/gi,
+  /\(?official\s*video\)?/gi,
+  /\(?official\s*audio\)?/gi,
+  /\(?official\s*visualizer\)?/gi,
+  /\(?official\s*m\s*\/?\s*v\)?/gi,
+  /\(?video\s*oficial\)?/gi,
+  /\(?lyrics?\s*video\)?/gi,
+  /\(?visualizer\)?/gi,
+  /\bm\s*\/\s*v\b/gi,
+  /\bmv\b/gi,
+  /\bhd\b/gi,
+  /\b4k\b/gi,
+  /\(?performance\s*ver\.?\)?/gi,
+  /\(?dance\s*practice\)?/gi,
+  /\(?official\)?/gi,
+];
+
+// Channel names that are labels/distributors, not the actual performing artist.
+const GENERIC_CHANNEL_HINTS = /vevo|labels?|records?|music\b|entertainment|official|topic|tv\b/i;
+
+// Turn a raw YouTube title into a best-guess {artist, title} pair.
+// Handles common patterns like "Artist - Song", "Artist 'Song' Official MV",
+// and titles with multiple " - " segments (e.g. "Movie - Cast - Song").
+function guessArtistTitle(rawTitle, channelName) {
+  let clean = rawTitle;
+  for (const pattern of NOISE_PATTERNS) {
+    clean = clean.replace(pattern, "");
+  }
+  clean = clean
+    .replace(/\[.*?\]/g, "")
+    .replace(/\(\s*\)/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  const stripParens = (s) => s.replace(/\(.*?\)/g, "").replace(/\s{2,}/g, " ").trim();
+  const justTrim = (s) => s.replace(/\s{2,}/g, " ").trim();
+
+  // Pattern 1: dash-separated segments, e.g. "Artist - Song" or "Movie - Artist - Song".
+  // Checked first because a multi-segment dash title is a stronger signal than a
+  // stray quote that might just be part of a parenthetical aside.
+  const rawDashParts = clean.split(/\s+[-–—]\s+/).map((s) => justTrim(s)).filter(Boolean);
+  const dashParts = rawDashParts.map((s) => stripParens(s));
+
+  if (dashParts.length >= 2) {
+    const title = dashParts[dashParts.length - 1];
+    const artist = dashParts[dashParts.length - 2];
+    const altTitle = rawDashParts[rawDashParts.length - 1]; // keeps parenthetical subtitle, if any
+    if (artist && title) return { artist, title, altTitle: altTitle !== title ? altTitle : undefined };
+  }
+
+  // Pattern 2: a quoted song title, e.g. ILLIT 'Magnetic' or ENHYPEN "XO"
+  const quoteMatch = clean.match(/['"‘’“”]([^'"‘’“”]{1,80})['"‘’“”]/);
+  if (quoteMatch) {
+    const rawInner = justTrim(quoteMatch[1]); // e.g. "XO (Only If You Say Yes)"
+    const title = stripParens(rawInner);
+    const artist = stripParens(clean.slice(0, quoteMatch.index));
+    if (artist && title) return { artist, title, altTitle: rawInner !== title ? rawInner : undefined };
+  }
+
+  // Fallback: strip any leftover parentheses, then decide whether the
+  // channel name is trustworthy enough to use as the artist guess.
+  const fallbackTitle = stripParens(clean);
+  const channel = (channelName || "").replace(/\s*-\s*Topic$/i, "").trim();
+  const channelLooksLikeLabel = GENERIC_CHANNEL_HINTS.test(channel);
+
+  return {
+    artist: channelLooksLikeLabel ? "" : channel,
+    title: fallbackTitle,
+  };
+}
+
+async function fetchLyrics(artist, title) {
+  const url = `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(title)}`;
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!data || !data.lyrics) return null;
+  return data.lyrics.trim();
+}
+
+// When our lyrics source doesn't have the song, point the user to a
+// licensed lyrics site instead of leaving them with a dead end.
+function buildLyricsSearchLink(artist, title) {
+  const query = encodeURIComponent(`${artist} ${title}`);
+  return `https://genius.com/search?q=${query}`;
+}
+
+// --- Routes ------------------------------------------------------------
+
+// Resolve a pasted YouTube link into video info + a guessed artist/title
+app.get("/api/resolve-link", async (req, res) => {
+  const { url } = req.query;
+  if (!url) return res.status(400).json({ error: "Falta el parámetro url" });
+
+  const videoId = extractVideoId(url);
+  if (!videoId) return res.status(400).json({ error: "No es un enlace válido de YouTube" });
+
+  try {
+    const oembedRes = await fetch(
+      `https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v=${videoId}&format=json`
+    );
+    if (!oembedRes.ok) {
+      return res.status(404).json({ error: "No se encontró el video (¿enlace privado o eliminado?)" });
+    }
+    const oembed = await oembedRes.json();
+    const { artist, title, altTitle } = guessArtistTitle(oembed.title, oembed.author_name);
+
+    res.json({
+      videoId,
+      rawTitle: oembed.title,
+      channel: oembed.author_name,
+      guessedArtist: artist,
+      guessedTitle: title,
+      altTitle: altTitle || null,
+    });
+  } catch (err) {
+    res.status(500).json({ error: "Error al consultar YouTube" });
+  }
+});
+
+// Manual search: find a matching YouTube video for an artist/song query
+app.get("/api/search", async (req, res) => {
+  const { q } = req.query;
+  if (!q || !q.trim()) return res.status(400).json({ error: "Falta el parámetro q" });
+
+  try {
+    const result = await yts(q);
+    const video = result.videos?.[0];
+    if (!video) return res.status(404).json({ error: "No se encontraron videos" });
+
+    const { artist, title, altTitle } = guessArtistTitle(video.title, video.author?.name);
+
+    res.json({
+      videoId: video.videoId,
+      rawTitle: video.title,
+      channel: video.author?.name,
+      guessedArtist: artist,
+      guessedTitle: title,
+      altTitle: altTitle || null,
+    });
+  } catch (err) {
+    res.status(500).json({ error: "Error al buscar en YouTube" });
+  }
+});
+
+// Fetch lyrics for a given artist + title (from a third-party lyrics service)
+app.get("/api/lyrics", async (req, res) => {
+  const { artist, title, altTitle } = req.query;
+  if (!artist || !title) return res.status(400).json({ error: "Faltan artist y title" });
+
+  try {
+    let lyrics = await fetchLyrics(artist, title);
+
+    // Try a second variant (e.g. the fuller title with its parenthetical
+    // subtitle) before giving up — some songs are only indexed that way.
+    if (!lyrics && altTitle && altTitle !== title) {
+      lyrics = await fetchLyrics(artist, altTitle);
+    }
+
+    if (!lyrics) {
+      return res.status(404).json({
+        error: "No se encontró la letra para esa combinación de artista/canción",
+        searchUrl: buildLyricsSearchLink(artist, title),
+      });
+    }
+    res.json({ lyrics, source: "lyrics.ovh" });
+  } catch (err) {
+    res.status(500).json({ error: "Error al consultar el servicio de letras" });
+  }
+});
+
+app.listen(PORT, () => {
+  console.log(`Servidor escuchando en http://localhost:${PORT}`);
+});
