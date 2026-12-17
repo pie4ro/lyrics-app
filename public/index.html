@@ -78,6 +78,10 @@
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
           allowfullscreen
         ></iframe>
+        <button id="player-trigger" class="player-trigger is-hidden" type="button" aria-label="Reproducir video y mostrar letra">
+          <span class="player-trigger-icon" aria-hidden="true">▶</span>
+          <span>Reproducir y mostrar letra</span>
+        </button>
       </div>
 
       <div class="lyrics-panel">
@@ -85,13 +89,14 @@
           <span class="eyebrow">Letra</span>
           <span id="lyrics-song" class="lyrics-song"></span>
         </div>
-        <pre id="lyrics-body" class="lyrics-body">Busca una canción por enlace o escribiendo el artista y el título.</pre>
+        <div id="lyrics-body" class="lyrics-body">Busca una canción y pulsa el video para mostrar su letra.</div>
         <p class="lyrics-credit" id="lyrics-credit"></p>
       </div>
     </section>
 
   </main>
 
+  <script src="https://www.youtube.com/iframe_api"></script>
   <script src="app.js"></script>
 </body>
 </html>

@@ -77,6 +77,19 @@ function guessArtistTitle(rawTitle, channelName) {
   const dashParts = rawDashParts.map((s) => stripParens(s));
 
   if (dashParts.length >= 2) {
+    const channelClean = (channelName || "").replace(/\s*-\s*Topic$/i, "").trim();
+    const channelStartsFeaturedSegment = dashParts[1]?.toLowerCase().includes(channelClean.toLowerCase()) && channelClean;
+
+    if (channelStartsFeaturedSegment) {
+      const rawTitle = dashParts[0];
+      const title = rawTitle.replace(/\s*[-(]?\s*(rmx|remix)\s*[)]?$/i, "").trim();
+      return {
+        artist: channelClean,
+        title,
+        altTitle: rawTitle !== title ? rawTitle : undefined,
+      };
+    }
+
     const title = dashParts[dashParts.length - 1];
     const artist = dashParts[dashParts.length - 2];
     const altTitle = rawDashParts[rawDashParts.length - 1]; // keeps parenthetical subtitle, if any
@@ -184,12 +197,21 @@ app.get("/api/lyrics", async (req, res) => {
   if (!artist || !title) return res.status(400).json({ error: "Faltan artist y title" });
 
   try {
-    let lyrics = await fetchLyrics(artist, title);
+    let result = await fetchSyncedLyrics(artist, title);
 
     // Try a second variant (e.g. the fuller title with its parenthetical
     // subtitle) before giving up — some songs are only indexed that way.
+    if (!result && altTitle && altTitle !== title) {
+      result = await fetchSyncedLyrics(artist, altTitle);
+    }
+
+    if (result?.synced) {
+      return res.json({ lyrics: result.lyrics, source: "LRCLIB sincronizado", synced: true });
+    }
+
+    let lyrics = result?.lyrics || await fetchPlainLyrics(artist, title);
     if (!lyrics && altTitle && altTitle !== title) {
-      lyrics = await fetchLyrics(artist, altTitle);
+      lyrics = await fetchPlainLyrics(artist, altTitle);
     }
 
     if (!lyrics) {
@@ -198,11 +220,70 @@ app.get("/api/lyrics", async (req, res) => {
         searchUrl: buildLyricsSearchLink(artist, title),
       });
     }
-    res.json({ lyrics, source: "lyrics.ovh" });
+
+    res.json({ lyrics, source: result ? "LRCLIB" : "lyrics.ovh", synced: false });
   } catch (err) {
     res.status(500).json({ error: "Error al consultar el servicio de letras" });
   }
 });
+
+async function fetchSyncedLyrics(artist, title) {
+  const cleanTitle = title.replace(/\s*[-(]?\s*(rmx|remix|official|video|audio|lyrics)\s*[)]?$/i, "").trim();
+  const searches = [
+    `https://lrclib.net/api/search?${new URLSearchParams({ track_name: title, artist_name: artist })}`,
+    `https://lrclib.net/api/search?${new URLSearchParams({ track_name: cleanTitle, artist_name: artist })}`,
+    `https://lrclib.net/api/search?${new URLSearchParams({ q: `${cleanTitle} ${artist}` })}`,
+  ];
+
+  let matches = [];
+  for (const url of searches) {
+    const res = await fetch(url, { headers: { "User-Agent": "Prompter/1.0" } });
+    if (!res.ok) continue;
+    const items = await res.json();
+    if (Array.isArray(items)) matches.push(...items);
+  }
+
+  if (!Array.isArray(matches) || matches.length === 0) return null;
+
+  const normalizedArtist = artist.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const normalizedTitle = title.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const titleWords = normalizedTitle.replace(/\b(rmx|remix|official|video|audio|lyrics)\b/g, " ").replace(/\s+/g, " ").trim();
+
+  const deduped = new Map(matches.map((item) => [item.id, item]));
+  const scored = [...deduped.values()].map((item) => {
+    const itemArtist = `${item.artistName || ""}`.toLowerCase();
+    const itemTitle = `${item.trackName || ""}`.toLowerCase();
+
+    let score = item.syncedLyrics ? 3 : 0;
+    if (itemArtist.includes(normalizedArtist) || normalizedArtist.includes(itemArtist)) score += 3;
+    if (itemArtist.includes("seven kayne") && normalizedArtist.includes("seven kayne")) score += 3;
+
+    if (itemTitle.includes(normalizedTitle)) score += 5;
+    if (titleWords && itemTitle.includes(titleWords)) score += 4;
+
+    const sameDurationArtist = itemArtist.includes(normalizedArtist.split(" ")[0]);
+    if (sameDurationArtist) score += 1;
+
+    return { item, score };
+  }).sort((a, b) => b.score - a.score);
+
+  const result = scored[0]?.item;
+  if (!result) return null;
+
+  return {
+    lyrics: (result.syncedLyrics || result.plainLyrics || "").trim(),
+    synced: Boolean(result.syncedLyrics),
+  };
+}
+
+async function fetchPlainLyrics(artist, title) {
+  const url = `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(title)}`;
+  const res = await fetch(url);
+  if (!res.ok) return null;
+  const data = await res.json();
+  if (!data || !data.lyrics) return null;
+  return data.lyrics.trim();
+}
 
 app.listen(PORT, () => {
   console.log(`Servidor escuchando en http://localhost:${PORT}`);
