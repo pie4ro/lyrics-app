@@ -38,6 +38,36 @@ let lyricsDuration = null;
 // bumps this counter; any in-flight request that resolves after a newer
 // one has started is ignored instead of overwriting the UI.
 let requestSeq = 0;
+let preloadedLyricsKey = null;
+let preloadedLyricsPromise = null;
+
+function lyricsKey(artist, title, altTitle) {
+  return `${artist.trim().toLowerCase()}|${title.trim().toLowerCase()}|${(altTitle || "").trim().toLowerCase()}`;
+}
+
+async function getReadyVideoDuration() {
+  for (let attempt = 0; attempt < 12; attempt++) {
+    if (youtubePlayer && typeof youtubePlayer.getDuration === "function") {
+      const duration = Math.round(Number(youtubePlayer.getDuration()) || 0);
+      if (duration > 0) return duration;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return 0;
+}
+
+async function requestLyricsData(artist, title, altTitle) {
+  const videoDuration = await getReadyVideoDuration();
+  let url = `/api/lyrics?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}&duration=${videoDuration}`;
+  if (altTitle) url += `&altTitle=${encodeURIComponent(altTitle)}`;
+  return fetchJsonWithRetry(url, 3);
+}
+
+function preloadLyrics(song) {
+  if (!song?.artist || !song?.title) return;
+  preloadedLyricsKey = lyricsKey(song.artist, song.title, song.altTitle);
+  preloadedLyricsPromise = requestLyricsData(song.artist, song.title, song.altTitle);
+}
 
 // --- Tabs ---------------------------------------------------------------
 
@@ -64,6 +94,12 @@ function setStatus(message, isError = false) {
 
 function resetLyricsPanel() {
   stopWordSync();
+  fallbackSyncStart = null;
+  lastPlayerTime = 0;
+  playerIsPlaying = false;
+  playerIsPaused = false;
+  preloadedLyricsKey = null;
+  preloadedLyricsPromise = null;
   lastAutoScrolledLine = -1;
   lyricsDuration = null;
   syncedWordNodes = [];
@@ -102,18 +138,17 @@ function showMatch({ rawTitle, channel, guessedArtist, guessedTitle }) {
 // search has started by the time this resolves, we drop the result.
 async function getLyrics(artist, title, altTitle, requestId) {
   lyricsSong.textContent = `${artist} — ${title}`;
-  lyricsBody.textContent = "Buscando letra...";
+  lyricsBody.textContent = preloadedLyricsKey === lyricsKey(artist, title, altTitle)
+    ? "Preparando la letra..."
+    : "Buscando letra...";
   lyricsCredit.textContent = "";
 
   try {
-    const videoDuration = youtubePlayer && typeof youtubePlayer.getDuration === "function"
-      ? Math.round(Number(youtubePlayer.getDuration()) || 0)
-      : 0;
-
-    let url = `/api/lyrics?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}&duration=${videoDuration}`;
-    if (altTitle) url += `&altTitle=${encodeURIComponent(altTitle)}`;
-
-    const { res, data } = await fetchJsonWithRetry(url, 3);
+    const key = lyricsKey(artist, title, altTitle);
+    const responsePromise = preloadedLyricsKey === key && preloadedLyricsPromise
+      ? preloadedLyricsPromise
+      : requestLyricsData(artist, title, altTitle);
+    const { res, data } = await responsePromise;
 
     if (requestId !== requestSeq) return; // a newer search superseded this one
 
@@ -152,6 +187,7 @@ async function handleResult(data, requestId) {
     altTitle: data.altTitle,
   };
   resetLyricsPanel();
+  preloadLyrics(pendingLyrics);
 }
 
 // Al pulsar el video se inicia la reproducción y se carga la letra pendiente.
@@ -160,6 +196,9 @@ playerTrigger.addEventListener("click", () => {
 
   playerTrigger.classList.add("is-hidden");
   syncStarted = true;
+  fallbackSyncStart = Date.now();
+  lastPlayerTime = 0;
+  playerIsPaused = false;
 
   if (youtubePlayer && typeof youtubePlayer.playVideo === "function") {
     youtubePlayer.playVideo();
@@ -247,6 +286,7 @@ refetchBtn.addEventListener("click", () => {
   pendingLyrics = { artist, title, altTitle: null };
   ++requestSeq;
   resetLyricsPanel();
+  preloadLyrics(pendingLyrics);
   playerTrigger.classList.remove("is-hidden");
 });
 
@@ -260,10 +300,17 @@ function setupYoutubePlayer() {
         window.prompterDebugPlayer = event.target;
       },
       onStateChange: (event) => {
-        playerIsPlaying = event.data === YT.PlayerState.PLAYING || event.data === YT.PlayerState.BUFFERING;
-        playerIsPaused = event.data === YT.PlayerState.PAUSED;
+        const state = event.data;
+        playerIsPlaying = state === YT.PlayerState.PLAYING;
+        playerIsPaused = state !== YT.PlayerState.PLAYING;
+
         if (typeof event.target.getCurrentTime === "function") {
-          lastPlayerTime = Number(event.target.getCurrentTime()) || 0;
+          const currentTime = Number(event.target.getCurrentTime()) || 0;
+          if (currentTime > 0) lastPlayerTime = currentTime;
+        }
+
+        if (playerIsPlaying) {
+          fallbackSyncStart = Date.now();
         }
       },
     },
@@ -287,7 +334,7 @@ function startWordSync() {
   if (!lyricsIsSynced && !syncedWordNodes.length) return;
   if (lyricsIsSynced && !syncedLines.length) return;
 
-  fallbackSyncStart = Date.now();
+  fallbackSyncStart ??= Date.now();
 
   const getCurrentTime = () => {
     if (youtubePlayer && typeof youtubePlayer.getCurrentTime === "function") {
@@ -298,9 +345,7 @@ function startWordSync() {
       }
     }
 
-    if (playerIsPaused) return lastPlayerTime;
-
-    if (playerIsPlaying || syncStarted) {
+    if (playerIsPlaying && !playerIsPaused) {
       return lastPlayerTime + (Date.now() - fallbackSyncStart) / 1000;
     }
 
@@ -324,17 +369,20 @@ function startWordSync() {
         const nextTime = syncedLines[index + 1]?.time ?? (line.time + 6);
         const isPast = currentTime >= nextTime;
         const isActive = index === activeIndex;
+        const tailGrace = Math.min(2, 1.1 + line.words.length * 0.04);
+        const isPhraseHeld = !isActive && index === activeIndex - 1 && currentTime < nextTime + tailGrace;
 
-        line.element.classList.toggle("is-past", isPast);
+        line.element.classList.toggle("is-past", isPast && !isPhraseHeld);
         line.element.classList.toggle("is-active-line", isActive);
+        line.element.classList.toggle("is-phrase-held", isPhraseHeld);
 
         line.words.forEach((wordNode) => {
           wordNode.classList.remove("is-current");
           wordNode.classList.remove("is-sustained");
-          if (isPast) {
+          if (isPast && !isPhraseHeld) {
             wordNode.classList.remove("is-visible-unplayed");
             wordNode.classList.add("is-revealed");
-          } else if (!isActive) {
+          } else if (!isActive && !isPhraseHeld) {
             wordNode.classList.remove("is-revealed");
             wordNode.classList.add("is-visible-unplayed");
           } else {

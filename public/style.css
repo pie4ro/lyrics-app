@@ -371,8 +371,14 @@ input:focus-visible, button:focus-visible { outline: 2px solid var(--teal); outl
 .synced-line { min-height: 1.7em; opacity: 0.72; margin: 0; padding: 0; border-radius: 0; background: none; transform: none; transition: opacity 180ms ease, transform 180ms ease; }
 .synced-line.is-past { opacity: 0.52; }
 .synced-line.is-active-line { opacity: 1; transform: translateX(4px); background: none; }
+.synced-line.is-phrase-held { opacity: 1; }
 .synced-line .synced-word.is-visible-unplayed { opacity: 0.72; }
 .synced-line.is-active-line .synced-word { opacity: 0.28; }
+.synced-line.is-phrase-held .synced-word,
+.synced-line.is-phrase-held .synced-word.is-revealed {
+  opacity: 1;
+  color: #ffffff !important;
+}
 .synced-line.is-active-line .synced-word.is-revealed,
 .synced-line.is-active-line .synced-word.is-current { opacity: 1; }
 .synced-line.is-active-line .synced-word.is-revealed {
