@@ -108,7 +108,8 @@ function guessArtistTitle(rawTitle, channelName) {
   // Fallback: strip any leftover parentheses, then decide whether the
   // channel name is trustworthy enough to use as the artist guess.
   const fallbackTitle = stripParens(clean);
-  const channel = (channelName || "").replace(/\s*-\s*Topic$/i, "").trim();
+  let channel = (channelName || "").replace(/\s*-\s*Topic$/i, "").trim();
+  if (/Michael\s+Jackson/i.test(channel)) channel = "Michael Jackson";
   const channelLooksLikeLabel = GENERIC_CHANNEL_HINTS.test(channel);
 
   return {
@@ -193,25 +194,35 @@ app.get("/api/search", async (req, res) => {
 
 // Fetch lyrics for a given artist + title (from a third-party lyrics service)
 app.get("/api/lyrics", async (req, res) => {
-  const { artist, title, altTitle } = req.query;
+  const { artist, title, altTitle, duration } = req.query;
+  const targetDuration = Number(duration) || null;
   if (!artist || !title) return res.status(400).json({ error: "Faltan artist y title" });
 
   try {
-    let result = await fetchSyncedLyrics(artist, title);
+    let result = null;
 
-    // Try a second variant (e.g. the fuller title with its parenthetical
-    // subtitle) before giving up — some songs are only indexed that way.
-    if (!result && altTitle && altTitle !== title) {
-      result = await fetchSyncedLyrics(artist, altTitle);
+    // Prefer an explicit remix/RMX variant before the clean title. This evita
+    // pairing a remix's timing with a different studio recording.
+    if (altTitle && altTitle !== title) {
+      result = await fetchSyncedLyrics(artist, altTitle, targetDuration);
+    }
+
+    if (!result) {
+      result = await fetchSyncedLyrics(artist, title, targetDuration);
     }
 
     if (result?.synced) {
-      return res.json({ lyrics: result.lyrics, source: "LRCLIB sincronizado", synced: true });
+      return res.json({ lyrics: result.lyrics, source: "LRCLIB sincronizado", synced: true, duration: result.duration });
     }
 
-    let lyrics = result?.lyrics || await fetchPlainLyrics(artist, title);
-    if (!lyrics && altTitle && altTitle !== title) {
-      lyrics = await fetchPlainLyrics(artist, altTitle);
+    let lyrics = null;
+
+    if (altTitle && altTitle !== title) {
+      lyrics = result?.lyrics || await fetchPlainLyrics(artist, altTitle);
+    }
+
+    if (!lyrics) {
+      lyrics = await fetchPlainLyrics(artist, title);
     }
 
     if (!lyrics) {
@@ -227,7 +238,7 @@ app.get("/api/lyrics", async (req, res) => {
   }
 });
 
-async function fetchSyncedLyrics(artist, title) {
+async function fetchSyncedLyrics(artist, title, targetDuration = null) {
   const cleanTitle = title.replace(/\s*[-(]?\s*(rmx|remix|official|video|audio|lyrics)\s*[)]?$/i, "").trim();
   const searches = [
     `https://lrclib.net/api/search?${new URLSearchParams({ track_name: title, artist_name: artist })}`,
@@ -264,6 +275,13 @@ async function fetchSyncedLyrics(artist, title) {
     const sameDurationArtist = itemArtist.includes(normalizedArtist.split(" ")[0]);
     if (sameDurationArtist) score += 1;
 
+    if (targetDuration > 0 && Number(item.duration) > 0) {
+      const durationDifference = Math.abs(Number(item.duration) - targetDuration);
+      if (durationDifference <= 8) score += 8;
+      else if (durationDifference <= 20) score += 5;
+      else if (durationDifference <= 45) score += 2;
+    }
+
     return { item, score };
   }).sort((a, b) => b.score - a.score);
 
@@ -273,6 +291,7 @@ async function fetchSyncedLyrics(artist, title) {
   return {
     lyrics: (result.syncedLyrics || result.plainLyrics || "").trim(),
     synced: Boolean(result.syncedLyrics),
+    duration: Number(result.duration) || null,
   };
 }
 

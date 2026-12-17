@@ -27,6 +27,10 @@ let fallbackSyncStart = null;
 let syncedWordNodes = [];
 let syncedLines = [];
 let lyricsIsSynced = false;
+let playerIsPlaying = false;
+let playerIsPaused = false;
+let lastPlayerTime = 0;
+let lyricsDuration = null;
 
 // Monotonically increasing id used to discard stale, out-of-order responses.
 // Every user-initiated search (link, manual, or "volver a buscar letra")
@@ -59,6 +63,7 @@ function setStatus(message, isError = false) {
 
 function resetLyricsPanel() {
   stopWordSync();
+  lyricsDuration = null;
   syncedWordNodes = [];
   lyricsSong.textContent = "";
   lyricsBody.textContent = "Pulsa el video para reproducirlo y mostrar la letra.";
@@ -83,6 +88,7 @@ function loadVideo(videoId) {
 }
 
 function showMatch({ rawTitle, channel, guessedArtist, guessedTitle }) {
+  setStatus("");
   matchTitle.textContent = rawTitle;
   matchChannel.textContent = channel ? `Canal: ${channel}` : "";
   editArtist.value = guessedArtist || "";
@@ -98,11 +104,14 @@ async function getLyrics(artist, title, altTitle, requestId) {
   lyricsCredit.textContent = "";
 
   try {
-    let url = `/api/lyrics?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}`;
+    const videoDuration = youtubePlayer && typeof youtubePlayer.getDuration === "function"
+      ? Math.round(Number(youtubePlayer.getDuration()) || 0)
+      : 0;
+
+    let url = `/api/lyrics?artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}&duration=${videoDuration}`;
     if (altTitle) url += `&altTitle=${encodeURIComponent(altTitle)}`;
 
-    const res = await fetch(url);
-    const data = await res.json();
+    const { res, data } = await fetchJsonWithRetry(url, 3);
 
     if (requestId !== requestSeq) return; // a newer search superseded this one
 
@@ -121,6 +130,7 @@ async function getLyrics(artist, title, altTitle, requestId) {
       return;
     }
 
+    lyricsDuration = Number(data.duration) || null;
     renderSyncedLyrics(data.lyrics, data.synced);
     lyricsCredit.textContent = `Letra obtenida de ${data.source}. Ajusta artista/título arriba si no coincide.`;
   } catch (err) {
@@ -131,6 +141,7 @@ async function getLyrics(artist, title, altTitle, requestId) {
 
 async function handleResult(data, requestId) {
   if (requestId !== requestSeq) return; // a newer search superseded this one
+  setStatus("");
   loadVideo(data.videoId);
   showMatch(data);
   pendingLyrics = {
@@ -171,8 +182,7 @@ document.getElementById("link-form").addEventListener("submit", async (e) => {
   matchCard.classList.add("is-hidden");
 
   try {
-    const res = await fetch(`/api/resolve-link?url=${encodeURIComponent(url)}`);
-    const data = await res.json();
+    const { res, data } = await fetchJsonWithRetry(`/api/resolve-link?url=${encodeURIComponent(url)}`, 3);
 
     if (requestId !== requestSeq) return; // superseded by a newer search
 
@@ -185,7 +195,11 @@ document.getElementById("link-form").addEventListener("submit", async (e) => {
     await handleResult(data, requestId);
   } catch (err) {
     if (requestId !== requestSeq) return;
-    setStatus("Error de conexión con el servidor", true);
+    if (!matchCard.classList.contains("is-hidden")) {
+      setStatus("");
+      return;
+    }
+    setStatus("No se pudo resolver. Reintenta el enlace.", true);
   }
 });
 
@@ -200,8 +214,7 @@ document.getElementById("manual-form").addEventListener("submit", async (e) => {
   matchCard.classList.add("is-hidden");
 
   try {
-    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}`);
-    const data = await res.json();
+    const { res, data } = await fetchJsonWithRetry(`/api/search?q=${encodeURIComponent(q)}`, 3);
 
     if (requestId !== requestSeq) return; // superseded by a newer search
 
@@ -214,7 +227,11 @@ document.getElementById("manual-form").addEventListener("submit", async (e) => {
     await handleResult(data, requestId);
   } catch (err) {
     if (requestId !== requestSeq) return;
-    setStatus("Error de conexión con el servidor", true);
+    if (!matchCard.classList.contains("is-hidden")) {
+      setStatus("");
+      return;
+    }
+    setStatus("No se pudo completar la búsqueda. Reintenta.", true);
   }
 });
 
@@ -236,6 +253,18 @@ function setupYoutubePlayer() {
 
   youtubePlayer = new YT.Player("player", {
     playerVars: { autoplay: 0 },
+    events: {
+      onReady: (event) => {
+        window.prompterDebugPlayer = event.target;
+      },
+      onStateChange: (event) => {
+        playerIsPlaying = event.data === YT.PlayerState.PLAYING || event.data === YT.PlayerState.BUFFERING;
+        playerIsPaused = event.data === YT.PlayerState.PAUSED;
+        if (typeof event.target.getCurrentTime === "function") {
+          lastPlayerTime = Number(event.target.getCurrentTime()) || 0;
+        }
+      },
+    },
   });
 }
 
@@ -260,9 +289,20 @@ function startWordSync() {
 
   const getCurrentTime = () => {
     if (youtubePlayer && typeof youtubePlayer.getCurrentTime === "function") {
-      return Number(youtubePlayer.getCurrentTime()) || 0;
+      const playerTime = Number(youtubePlayer.getCurrentTime()) || 0;
+      if (playerTime > 0) {
+        lastPlayerTime = playerTime;
+        return playerTime;
+      }
     }
-    return (Date.now() - fallbackSyncStart) / 1000;
+
+    if (playerIsPaused) return lastPlayerTime;
+
+    if (playerIsPlaying || syncStarted) {
+      return lastPlayerTime + (Date.now() - fallbackSyncStart) / 1000;
+    }
+
+    return lastPlayerTime;
   };
 
   const refreshLyrics = () => {
@@ -272,16 +312,27 @@ function startWordSync() {
       let activeIndex = -1;
 
       syncedLines.forEach((line, index) => {
-        const nextTime = syncedLines[index + 1]?.time ?? Number.MAX_SAFE_INTEGER;
-        const isPast = currentTime >= line.time;
-        const isActive = currentTime >= line.time && currentTime < nextTime;
+        const lineLeadTime = Math.max(0, line.time - 2);
+        const nextTime = syncedLines[index + 1]?.time ?? (line.time + 6);
+        if (currentTime >= lineLeadTime && currentTime < nextTime) {
+          activeIndex = index;
+        }
+      });
 
-        line.element.classList.toggle("is-past", isPast && !isActive);
+      syncedLines.forEach((line, index) => {
+        const lineTime = line.time;
+        const lineLeadTime = Math.max(0, lineTime - 2);
+        const nextTime = syncedLines[index + 1]?.time ?? (line.time + 6);
+        const isPast = currentTime >= nextTime;
+        const isActive = index === activeIndex;
+
+        line.element.classList.toggle("is-past", isPast);
         line.element.classList.toggle("is-active-line", isActive);
 
         line.words.forEach((wordNode) => {
           wordNode.classList.remove("is-current");
-          if (isPast && !isActive) {
+          wordNode.classList.remove("is-sustained");
+          if (isPast) {
             wordNode.classList.remove("is-visible-unplayed");
             wordNode.classList.add("is-revealed");
           } else if (!isActive) {
@@ -289,24 +340,68 @@ function startWordSync() {
             wordNode.classList.add("is-visible-unplayed");
           } else {
             wordNode.classList.remove("is-visible-unplayed");
-            wordNode.classList.remove("is-revealed");
+            if (wordNode.classList.contains("is-vocalization")) {
+              wordNode.classList.add("is-revealed");
+            } else if (currentTime < lineTime) {
+              wordNode.classList.remove("is-revealed");
+            }
           }
         });
-
-        if (isActive) activeIndex = index;
       });
 
       if (activeIndex >= 0) {
         const line = syncedLines[activeIndex];
-        const nextTime = syncedLines[activeIndex + 1]?.time ?? (line.time + 8);
-        const lineDuration = Math.max(0.8, nextTime - line.time);
-        const progress = Math.max(0, Math.min(1, (currentTime - line.time) / lineDuration));
-        const revealedCount = getWeightedRevealedCount(line.words, progress);
+        const lineTime = line.time;
+        const nextTime = syncedLines[activeIndex + 1]?.time ?? (line.time + 6);
+        const elapsedInLine = Math.max(0, currentTime - lineTime);
+        const lineDuration = Math.max(0.8, nextTime - lineTime);
+        const progress = Math.max(0, Math.min(1, elapsedInLine / lineDuration));
 
-        line.words.forEach((wordNode, index) => {
-          if (index < revealedCount) wordNode.classList.add("is-revealed");
-          if (index === revealedCount) wordNode.classList.add("is-current");
+        const normalWords = line.words.filter((wordNode) => !wordNode.classList.contains("is-vocalization"));
+        const sustainedWords = normalWords.filter(isSustainedWord);
+
+        line.words.forEach((wordNode) => {
+          wordNode.classList.remove("is-current");
+          if (wordNode.classList.contains("is-vocalization")) {
+            wordNode.classList.add("is-revealed");
+          } else {
+            wordNode.classList.remove("is-revealed");
+          }
         });
+
+        if (normalWords.length) {
+          const sustainedWord = sustainedWords
+            .filter((wordNode) => normalWords.indexOf(wordNode) >= normalWords.length - 3)
+            .sort((a, b) => normalWords.indexOf(b) - normalWords.indexOf(a))[0];
+
+          const finalWord = normalWords[normalWords.length - 1];
+          const hasLongLineSpace = lineDuration >= 2.8;
+          const shouldHoldFinalWord = progress >= 0.55;
+
+          if ((sustainedWord && progress >= 0.55) || shouldHoldFinalWord) {
+            const heldWord = sustainedWord && progress >= 0.55 ? sustainedWord : finalWord;
+            const sustainedIndex = normalWords.indexOf(heldWord);
+
+            normalWords.forEach((wordNode, index) => {
+              if (index <= sustainedIndex) wordNode.classList.add("is-revealed");
+            });
+
+            heldWord.classList.remove("is-sustained");
+            normalWords.forEach((wordNode) => wordNode.classList.remove("is-sustained"));
+            heldWord.classList.add("is-current", "is-sustained");
+          } else {
+            const normalIndex = Math.max(
+              0,
+              Math.min(normalWords.length - 1, Math.floor(progress * normalWords.length))
+            );
+
+            normalWords.forEach((wordNode, index) => {
+              if (index <= normalIndex) wordNode.classList.add("is-revealed");
+            });
+
+            normalWords[normalIndex].classList.add("is-current");
+          }
+        }
       }
     } else {
       const currentLine = syncedWordNodes.find((node) => {
@@ -347,7 +442,7 @@ function countSyllables(text) {
     .toLowerCase()
     .replace(/[^aeiouyáéíóúüñ]/g, "");
 
-  const groups = cleaned.match(/[aeiouyáéíóúü]+/g);
+  const groups = cleaned.match(/[aeiouyáéíóú]+/g);
   return Math.max(1, groups ? groups.length : 1);
 }
 
@@ -356,16 +451,30 @@ function isVocalization(text) {
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
-    .replace(/[^a-z-]/g, "")
-    .replace(/-/g, " ")
+    .replace(/[^a-z0-9 -]/g, "")
+    .replace(/-+/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
 
   if (!cleaned) return false;
   const tokens = cleaned.split(/\s+/);
 
-  return tokens.length <= 2 && tokens.every((token) =>
-    /^(oh+|ooh+|ah+|aah+|yeah?|yeh|eh+|hey|ha+|hm+|hmm+|mm+|mmm+|uh+|um+|wow|hoo+|woo+|na+|la+|ay+|ou+)$/i.test(token)
+  if (tokens.length > 4) return false;
+
+  return tokens.every((token) =>
+    /^(?:oh+|ooh+|ah+|aah+|yeah?|yeh|eh+|hey|ha+|hm+|hmm+|mm+|mmm+|uh+|huh+|um+|wow|hoo+|woo+|na+|la+|da+|ba+|ay+|ou+|ey+|yo+|lo+|wo+)$/.test(token)
   );
+}
+
+function isSustainedWord(wordNode) {
+  const text = wordNode.textContent.trim().toLowerCase();
+  if (!text) return false;
+
+  const repeatedVowel = /(a{3,}|e{3,}|i{3,}|o{3,}|u{3,}|y{3,})/i.test(text);
+  const elongatedSuffix = /(?:ooo+|eee+|aaa+|iii+|uuu+|yyy+)$/i.test(text);
+  const sungInterjection = isVocalization(text);
+
+  return repeatedVowel || elongatedSuffix || sungInterjection;
 }
 
 function getWordTimingWeight(nodeOrText) {
@@ -380,17 +489,45 @@ function getWordTimingWeight(nodeOrText) {
 }
 
 function getWeightedRevealedCount(wordNodes, progress) {
-  const weights = wordNodes.map((node) => getWordTimingWeight(node));
+  const weights = wordNodes.map((node) =>
+    node.classList.contains("is-vocalization") ? 0 : getWordTimingWeight(node)
+  );
   const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
   const targetWeight = Math.max(0, Math.min(1, progress)) * totalWeight;
 
   let accumulatedWeight = 0;
   for (let index = 0; index < weights.length; index++) {
+    if (weights[index] === 0) continue;
     accumulatedWeight += weights[index];
     if (accumulatedWeight >= targetWeight) return index + 1;
   }
 
   return wordNodes.length;
+}
+
+function getNaturalRevealedCount(wordNodes, progress) {
+  const normalNodes = wordNodes.filter((node) => !node.classList.contains("is-vocalization"));
+  if (!normalNodes.length) return wordNodes.length;
+
+  const lastNode = normalNodes[normalNodes.length - 1];
+  const lastText = lastNode.textContent.trim();
+  const elongated = lastText.length >= 8 || /([aeiouáéíóú])\1/i.test(lastText);
+
+  if (elongated && progress >= 0.58) {
+    const lastIndex = wordNodes.indexOf(lastNode);
+    const beforeLast = normalNodes.length > 1
+      ? normalNodes[normalNodes.length - 2]
+      : null;
+
+    if (beforeLast) {
+      const beforeLastIndex = wordNodes.indexOf(beforeLast);
+      if (progress < 0.82) return beforeLastIndex + 1;
+    }
+
+    return lastIndex;
+  }
+
+  return getWeightedRevealedCount(wordNodes, progress);
 }
 
 // --- Lyrics rendering ---------------------------------------------------
@@ -480,12 +617,28 @@ function renderSyncedLyrics(text, synced) {
   if (syncStarted) startWordSync();
 }
 
-// --- Debugging -----------------------------------------------------------
+async function fetchJsonWithRetry(url, attempts = 3) {
+  let lastError = null;
 
-function addDebugInfo(data) {
-  const pre = document.createElement("pre");
-  pre.style.whiteSpace = "pre-wrap";
-  pre.style.wordWrap = "break-word";
-  pre.textContent = JSON.stringify(data, null, 2);
-  document.body.appendChild(pre);
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+    try {
+      const res = await fetch(url, { signal: controller.signal });
+      clearTimeout(timeoutId);
+
+      const data = await res.json();
+      return { res, data };
+    } catch (error) {
+      clearTimeout(timeoutId);
+      lastError = error;
+
+      if (attempt < attempts) {
+        await new Promise((resolve) => setTimeout(resolve, 350 * attempt));
+      }
+    }
+  }
+
+  throw lastError;
 }

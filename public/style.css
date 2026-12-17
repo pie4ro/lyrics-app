@@ -347,8 +347,30 @@ input:focus-visible, button:focus-visible { outline: 2px solid var(--teal); outl
 
 .synced-word { opacity: 0; transition: opacity 180ms ease, color 180ms ease, text-shadow 180ms ease; }
 .synced-word.is-revealed { opacity: 1; }
-.synced-word.is-current { opacity: 1; color: var(--amber); text-shadow: 0 0 12px rgba(232, 163, 61, 0.32); }
-.synced-word.is-vocalization { letter-spacing: 0.01em; }
+.synced-word.is-current {
+  opacity: 1 !important;
+  color: #ffc85b !important;
+  background: rgba(232, 163, 61, 0.16);
+  border-radius: 4px;
+  padding: 0.05em 0.08em;
+  margin: 0 -0.08em;
+  text-shadow: 0 0 14px rgba(232, 163, 61, 0.52);
+  transition: color 80ms linear, background 80ms linear, text-shadow 80ms linear;
+}
+.synced-word.is-vocalization {
+  opacity: 1 !important;
+  color: var(--teal);
+  letter-spacing: 0.01em;
+}
+.synced-word.is-sustained {
+  opacity: 1 !important;
+  animation: sustained-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes sustained-pulse {
+  0%, 100% { text-shadow: 0 0 10px rgba(232, 163, 61, 0.38); }
+  50% { text-shadow: 0 0 18px rgba(232, 163, 61, 0.68); }
+}
 
 .synced-line { min-height: 1.7em; opacity: 0.72; margin: 0; padding: 0; border-radius: 0; background: none; transform: none; transition: opacity 180ms ease, transform 180ms ease; }
 .synced-line.is-past { opacity: 0.52; }
@@ -357,5 +379,21 @@ input:focus-visible, button:focus-visible { outline: 2px solid var(--teal); outl
 .synced-line.is-active-line .synced-word { opacity: 0.28; }
 .synced-line.is-active-line .synced-word.is-revealed,
 .synced-line.is-active-line .synced-word.is-current { opacity: 1; }
+.synced-line.is-active-line .synced-word.is-vocalization,
 .synced-line.is-active-line .synced-word.is-vocalization.is-revealed,
-.synced-line.is-active-line .synced-word.is-vocalization.is-current { color: var(--teal); text-shadow: 0 0 10px rgba(79, 176, 165, 0.24); }
+.synced-line.is-active-line .synced-word.is-vocalization.is-current {
+  opacity: 1 !important;
+  color: var(--teal);
+}
+
+.sync-controls {
+  display: none !important;
+}
+
+.sync-controls span {
+  display: none !important;
+}
+
+.sync-controls button {
+  display: none !important;
+}
