@@ -27,6 +27,7 @@ let fallbackSyncStart = null;
 let syncedWordNodes = [];
 let syncedLines = [];
 let lyricsIsSynced = false;
+let lastAutoScrolledLine = -1;
 let playerIsPlaying = false;
 let playerIsPaused = false;
 let lastPlayerTime = 0;
@@ -63,6 +64,7 @@ function setStatus(message, isError = false) {
 
 function resetLyricsPanel() {
   stopWordSync();
+  lastAutoScrolledLine = -1;
   lyricsDuration = null;
   syncedWordNodes = [];
   lyricsSong.textContent = "";
@@ -312,16 +314,13 @@ function startWordSync() {
       let activeIndex = -1;
 
       syncedLines.forEach((line, index) => {
-        const lineLeadTime = Math.max(0, line.time - 2);
         const nextTime = syncedLines[index + 1]?.time ?? (line.time + 6);
-        if (currentTime >= lineLeadTime && currentTime < nextTime) {
+        if (currentTime >= line.time && currentTime < nextTime) {
           activeIndex = index;
         }
       });
 
       syncedLines.forEach((line, index) => {
-        const lineTime = line.time;
-        const lineLeadTime = Math.max(0, lineTime - 2);
         const nextTime = syncedLines[index + 1]?.time ?? (line.time + 6);
         const isPast = currentTime >= nextTime;
         const isActive = index === activeIndex;
@@ -340,67 +339,30 @@ function startWordSync() {
             wordNode.classList.add("is-visible-unplayed");
           } else {
             wordNode.classList.remove("is-visible-unplayed");
-            if (wordNode.classList.contains("is-vocalization")) {
-              wordNode.classList.add("is-revealed");
-            } else if (currentTime < lineTime) {
-              wordNode.classList.remove("is-revealed");
-            }
+            wordNode.classList.add("is-revealed");
           }
         });
       });
 
       if (activeIndex >= 0) {
         const line = syncedLines[activeIndex];
-        const lineTime = line.time;
-        const nextTime = syncedLines[activeIndex + 1]?.time ?? (line.time + 6);
-        const elapsedInLine = Math.max(0, currentTime - lineTime);
-        const lineDuration = Math.max(0.8, nextTime - lineTime);
-        const progress = Math.max(0, Math.min(1, elapsedInLine / lineDuration));
-
-        const normalWords = line.words.filter((wordNode) => !wordNode.classList.contains("is-vocalization"));
-        const sustainedWords = normalWords.filter(isSustainedWord);
-
         line.words.forEach((wordNode) => {
-          wordNode.classList.remove("is-current");
-          if (wordNode.classList.contains("is-vocalization")) {
-            wordNode.classList.add("is-revealed");
-          } else {
-            wordNode.classList.remove("is-revealed");
-          }
+          wordNode.classList.remove("is-current", "is-sustained");
+          wordNode.classList.add("is-revealed");
         });
 
-        if (normalWords.length) {
-          const sustainedWord = sustainedWords
-            .filter((wordNode) => normalWords.indexOf(wordNode) >= normalWords.length - 3)
-            .sort((a, b) => normalWords.indexOf(b) - normalWords.indexOf(a))[0];
+        if (activeIndex !== lastAutoScrolledLine) {
+          lastAutoScrolledLine = activeIndex;
+          const bodyRect = lyricsBody.getBoundingClientRect();
+          const lineRect = line.element.getBoundingClientRect();
+          const targetTop = lyricsBody.scrollTop + lineRect.top - bodyRect.top - lyricsBody.clientHeight * 0.35;
+          const maxTop = lyricsBody.scrollHeight - lyricsBody.clientHeight;
+          const prefersReducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-          const finalWord = normalWords[normalWords.length - 1];
-          const hasLongLineSpace = lineDuration >= 2.8;
-          const shouldHoldFinalWord = progress >= 0.55;
-
-          if ((sustainedWord && progress >= 0.55) || shouldHoldFinalWord) {
-            const heldWord = sustainedWord && progress >= 0.55 ? sustainedWord : finalWord;
-            const sustainedIndex = normalWords.indexOf(heldWord);
-
-            normalWords.forEach((wordNode, index) => {
-              if (index <= sustainedIndex) wordNode.classList.add("is-revealed");
-            });
-
-            heldWord.classList.remove("is-sustained");
-            normalWords.forEach((wordNode) => wordNode.classList.remove("is-sustained"));
-            heldWord.classList.add("is-current", "is-sustained");
-          } else {
-            const normalIndex = Math.max(
-              0,
-              Math.min(normalWords.length - 1, Math.floor(progress * normalWords.length))
-            );
-
-            normalWords.forEach((wordNode, index) => {
-              if (index <= normalIndex) wordNode.classList.add("is-revealed");
-            });
-
-            normalWords[normalIndex].classList.add("is-current");
-          }
+          lyricsBody.scrollTo({
+            top: Math.max(0, Math.min(maxTop, targetTop)),
+            behavior: prefersReducedMotion ? "auto" : "smooth",
+          });
         }
       }
     } else {
