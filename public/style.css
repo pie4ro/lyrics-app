@@ -383,6 +383,16 @@ input:focus-visible, button:focus-visible { outline: 2px solid var(--teal); outl
 .synced-line.is-active-line .synced-word.is-current { opacity: 1; }
 .synced-line.is-active-line .synced-word.is-revealed {
   color: #ffffff !important;
+  opacity: 1 !important;
+}
+#lyrics-body .synced-line.is-active-line .synced-word,
+#lyrics-body .synced-line.is-phrase-held .synced-word {
+  color: #ffffff !important;
+}
+#lyrics-body .synced-line.is-active-line .synced-word.is-revealed,
+#lyrics-body .synced-line.is-phrase-held .synced-word.is-revealed {
+  color: #ffffff !important;
+  opacity: 1 !important;
 }
 .synced-line.is-active-line .synced-word.is-vocalization,
 .synced-line.is-active-line .synced-word.is-vocalization.is-revealed,
